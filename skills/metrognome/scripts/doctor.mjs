@@ -3,11 +3,11 @@
  * doctor.mjs — metrognome preflight + first-run setup.
  *
  * Run from the TARGET RN repo. Auto-bootstraps the .metrognome/ workspace,
- * probes Metro dev server + agent-react-devtools daemon live status, detects
- * git state, JS engine (Hermes/JSC), architecture, and connected devices.
+ * probes Metro dev server live status, detects git state, JS engine (Hermes/JSC),
+ * architecture, connected devices, and whether React profiling presets can run.
  *
  * Usage:
- *   node doctor.mjs            # report checklist + setup actions
+ *   node doctor.mjs            # report checklist
  *   node doctor.mjs --init     # also create .metrognome/ if missing
  *   node doctor.mjs --launch-metro  # open Metro in a new terminal (macOS best-effort)
  *                                   # or print the start command on non-macOS / failure
@@ -20,7 +20,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { execSync, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { heal, verdict, GRACE_MS } from './metro_heal.mjs';
+import { fileURLToPath } from 'node:url';
 
 // ── Pure detection functions (exported; no I/O — all inputs are strings/objects) ─
 
@@ -67,31 +67,65 @@ export function detectArch({ pkg = {}, appJson = {}, appConfigText = '' }) {
   return { newArch, source, rnVersion };
 }
 
+export const PLATFORMS = ['android', 'ios'];
+
 /**
- * Detect JS engine (Hermes or JSC) from app config + gradle.properties.
- * Default is Hermes — the RN default since 0.70.
- * @param {{pkg?:object, appJson?:object, appConfigText?:string, gradleProps?:string}} opts
- * @returns {{ engine:'hermes'|'jsc'|'unknown', source:string }}
+ * Detect the JS engine per platform. Native build files win (they are what gets built; an explicit
+ * Podfile flag over Podfile.properties.json), then Expo's `expo.<platform>.jsEngine`, which overrides
+ * `expo.jsEngine`. Default is Hermes — the RN default since 0.70. `app.config.*` is JavaScript and is
+ * never parsed (Doctor never runs target code).
+ * @param {{appJson?:object, gradleProps?:string, podfileProps?:object, podfileText?:string}} opts
+ * @returns {Record<'android'|'ios', { engine:'hermes'|'jsc', source:string }>}
  */
-export function detectEngine({ pkg = {}, appJson = {}, appConfigText = '', gradleProps = '' }) {
-  // gradle.properties hermesEnabled=false → explicit JSC opt-out
-  if (/^\s*hermesEnabled\s*=\s*false\s*$/m.test(gradleProps)) {
-    return { engine: 'jsc', source: 'gradleProps' };
-  }
+export function detectEngine({ appJson = {}, gradleProps = '', podfileProps = {}, podfileText = '' }) {
+  const expo = appJson?.expo ?? {};
+  const fromFlag = flag => flag && (flag === 'true' ? 'hermes' : 'jsc');
+  const gradle = fromFlag(gradleProps.match(/^\s*hermesEnabled\s*=\s*(true|false)\s*$/m)?.[1]);
+  const podfile = fromFlag(podfileText.match(/^[^#\n]*:hermes_enabled\s*=>\s*(true|false)/m)?.[1]);
+  const pick = candidates => {
+    const [engine, source] = candidates.find(([value]) => value === 'hermes' || value === 'jsc') ?? ['hermes', 'default'];
+    return { engine, source };
+  };
+  return {
+    android: pick([[gradle, 'gradleProps'], [expo.android?.jsEngine, 'appJson'], [expo.jsEngine, 'appJson']]),
+    ios: pick([[podfile, 'Podfile'], [podfileProps?.['expo.jsEngine'], 'podfileProps'], [expo.ios?.jsEngine, 'appJson'], [expo.jsEngine, 'appJson']]),
+  };
+}
 
-  // Expo app.json jsEngine keys (platform-level or top-level)
-  const expoEngine =
-    appJson?.expo?.jsEngine ||
-    appJson?.expo?.ios?.jsEngine ||
-    appJson?.expo?.android?.jsEngine;
-  if (expoEngine === 'jsc') return { engine: 'jsc', source: 'appJson' };
-  if (expoEngine === 'hermes') return { engine: 'hermes', source: 'appJson' };
+export const AGENT_DEVICE_MIN = '0.21.29';
 
-  // app.config.* text pattern
-  if (/jsEngine\s*:\s*['"]jsc['"]/.test(appConfigText)) return { engine: 'jsc', source: 'appConfig' };
-  if (/jsEngine\s*:\s*['"]hermes['"]/.test(appConfigText)) return { engine: 'hermes', source: 'appConfig' };
+/** Numeric version compare; a prerelease of `min` (e.g. 0.21.29-rc.0) counts as below it. */
+export function atLeast(v, min) {
+  const [base, pre] = String(v).split('-');
+  const c = base.localeCompare(min, undefined, { numeric: true });
+  return c > 0 || (c === 0 && !pre);
+}
 
-  return { engine: 'hermes', source: 'default' };
+/**
+ * Every live preset (all but bundle-size) drives the app and reads the runtime through
+ * agent-device; 0.21.29 is the first release whose react-devtools attaches through Metro.
+ * @returns {string|null} one-line reason when too old/missing, null when OK
+ */
+export function agentDeviceGate(version) {
+  return version && atLeast(version, AGENT_DEVICE_MIN) ? null : `needs agent-device >= ${AGENT_DEVICE_MIN} (found ${version || 'none'})`;
+}
+
+/**
+ * Which presets can run on one platform — the static half of `references/presets.md`'s
+ * prerequisites (first-load's New Arch `rnStartupTiming` is probed live at run start).
+ * Unknown RN version is allowed (same stance as the Hermes default).
+ * @returns {Record<string, string|null>} preset → one-line reason for its first blocker, null when OK
+ */
+export function presetGates({ agentDevice, rnVersion, engine }) {
+  const live = agentDeviceGate(agentDevice) || (engine === 'jsc' ? 'needs Hermes (JSC detected)' : null);
+  const rn = rnVersion && !atLeast(rnVersion, '0.74') ? `needs RN >= 0.74 (found ${rnVersion})` : null;
+  return {
+    'first-load': live || rn,
+    listing: live || rn,
+    'memory-leaks': live,
+    'bundle-size': null,
+    're-renders': live || rn,
+  };
 }
 
 /**
@@ -117,17 +151,6 @@ export function parseMetroTargets(jsonListRaw) {
   } catch {
     return { reachable: true, liveTargets: 0 };
   }
-}
-
-/**
- * Parse `agent-react-devtools status` output.
- * @param {string|null} statusOut
- * @returns {{ running:boolean, connected:number }}
- */
-export function parseDevtoolsStatus(statusOut) {
-  if (!statusOut) return { running: false, connected: 0 };
-  const m = statusOut.match(/Apps:\s*(\d+)\s+connected/i);
-  return { running: true, connected: m ? parseInt(m[1], 10) : 0 };
 }
 
 /**
@@ -237,6 +260,23 @@ function sleepSync(ms) {
   }
 }
 
+// hooks/update-clis.sh holds this lock while it runs `npm i -g`; concurrent installs corrupt it.
+const CLI_LOCK = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '.cli-update-stamp.lock');
+
+/** Runs `fn` under the updater's lock, waiting up to a minute. Returns false if the lock stayed held. */
+function withCliLock(fn) {
+  const until = Date.now() + 60000;
+  for (;;) {
+    try { if (Date.now() - fs.statSync(CLI_LOCK).mtimeMs > 3600000) fs.rmdirSync(CLI_LOCK); } catch {}
+    try { fs.mkdirSync(CLI_LOCK); break; } catch (e) {
+      if (e.code !== 'EEXIST') { fn(); return true; } // unwritable plugin root: the updater can't run there either
+      if (Date.now() > until) return false;
+      sleepSync(1000);
+    }
+  }
+  try { fn(); return true; } finally { fs.rmSync(CLI_LOCK, { recursive: true, force: true }); }
+}
+
 // ── Module-level state (safe to evaluate before --self-test short-circuits) ───
 
 const repo = process.cwd();
@@ -285,11 +325,6 @@ function pollMetro(port, timeoutMs = 30000) {
     }
   }
   return last;
-}
-
-function probeDevtools() {
-  const out = sh('agent-react-devtools status 2>/dev/null');
-  return parseDevtoolsStatus(out);
 }
 
 // ── Start command detection ───────────────────────────────────────────────────
@@ -513,20 +548,6 @@ function selfTest() {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 
-  // metro_heal — stale daemon detection
-  {
-    const now = Date.parse('2026-01-01T00:10:00Z');
-    const old = '2026-01-01T00:00:00Z';
-    const fresh = new Date(now - GRACE_MS / 2).toISOString();
-    const opts = { metroHasTarget: true, now };
-    check('heal: dead pid → dead', verdict({ alive: false, startedAt: old }, opts), 'dead');
-    check('heal: disconnected + target → stale', verdict({ alive: true, connected: false, startedAt: old }, opts), 'stale');
-    check('heal: connected → keep', verdict({ alive: true, connected: true, startedAt: old }, opts), null);
-    check('heal: probe failed → keep', verdict({ alive: true, connected: null, startedAt: old }, opts), null);
-    check('heal: Metro down → keep', verdict({ alive: true, connected: false, startedAt: old }, { ...opts, metroHasTarget: false }), null);
-    check('heal: within grace → keep', verdict({ alive: true, connected: false, startedAt: fresh }, opts), null);
-  }
-
   // parseGitState — all four states
   check('no-repo → state', parseGitState({ insideWorkTree: false }).state, 'no-repo');
   check('no-repo → dirty empty', parseGitState({ insideWorkTree: false }).dirty, []);
@@ -559,14 +580,44 @@ function selfTest() {
 
   // detectEngine
   {
-    check('gradle hermesEnabled=false → jsc', detectEngine({ gradleProps: 'hermesEnabled=false' }).engine, 'jsc');
-    check('gradle source', detectEngine({ gradleProps: 'hermesEnabled=false' }).source, 'gradleProps');
-    check('expo.jsEngine jsc → jsc', detectEngine({ appJson: { expo: { jsEngine: 'jsc' } } }).engine, 'jsc');
-    check('expo.ios.jsEngine jsc → jsc', detectEngine({ appJson: { expo: { ios: { jsEngine: 'jsc' } } } }).engine, 'jsc');
-    check('appConfig jsc string → jsc', detectEngine({ appConfigText: "jsEngine: 'jsc'" }).engine, 'jsc');
-    check('nothing → hermes', detectEngine({}).engine, 'hermes');
-    check('nothing → default source', detectEngine({}).source, 'default');
-    check('expo.jsEngine hermes → hermes', detectEngine({ appJson: { expo: { jsEngine: 'hermes' } } }).engine, 'hermes');
+    const engines = opts => Object.fromEntries(Object.entries(detectEngine(opts)).map(([p, e]) => [p, e.engine]));
+    check('nothing → hermes on both', detectEngine({}), { android: { engine: 'hermes', source: 'default' }, ios: { engine: 'hermes', source: 'default' } });
+    check('gradle hermesEnabled=false → android jsc only', detectEngine({ gradleProps: 'hermesEnabled=false' }), { android: { engine: 'jsc', source: 'gradleProps' }, ios: { engine: 'hermes', source: 'default' } });
+    check('Podfile.properties jsc → ios jsc only', engines({ podfileProps: { 'expo.jsEngine': 'jsc' } }), { android: 'hermes', ios: 'jsc' });
+    check('Podfile :hermes_enabled => false → ios jsc', engines({ podfileText: ':hermes_enabled => false,' }), { android: 'hermes', ios: 'jsc' });
+    check('mixed: gradle hermes + Podfile.properties jsc', engines({ gradleProps: 'hermesEnabled=true', podfileProps: { 'expo.jsEngine': 'jsc' } }), { android: 'hermes', ios: 'jsc' });
+    check('gradle wins over expo.jsEngine', engines({ gradleProps: 'hermesEnabled=true', appJson: { expo: { jsEngine: 'jsc' } } }), { android: 'hermes', ios: 'jsc' });
+    check('expo.jsEngine jsc → jsc on both', engines({ appJson: { expo: { jsEngine: 'jsc' } } }), { android: 'jsc', ios: 'jsc' });
+    check('expo.ios.jsEngine jsc → ios jsc only', engines({ appJson: { expo: { ios: { jsEngine: 'jsc' } } } }), { android: 'hermes', ios: 'jsc' });
+    check('expo.android.jsEngine overrides expo.jsEngine', engines({ appJson: { expo: { jsEngine: 'jsc', android: { jsEngine: 'hermes' } } } }), { android: 'hermes', ios: 'jsc' });
+    check('explicit Podfile flag wins over Podfile.properties', engines({ podfileText: ':hermes_enabled => false,', podfileProps: { 'expo.jsEngine': 'hermes' } }), { android: 'hermes', ios: 'jsc' });
+    check('commented Podfile flag ignored', engines({ podfileText: "  # :hermes_enabled => false,\n  :hermes_enabled => true," }), { android: 'hermes', ios: 'hermes' });
+    check('null Podfile.properties → default', engines({ podfileProps: null }), { android: 'hermes', ios: 'hermes' });
+  }
+
+  // presetGates — per-platform preset availability
+  {
+    const base = { agentDevice: '0.21.29', rnVersion: '0.74', engine: 'hermes' };
+    const all = reason => ({ 'first-load': reason, listing: reason, 'memory-leaks': reason, 'bundle-size': null, 're-renders': reason });
+    check('gate: minimums → all available', presetGates(base), all(null));
+    check('gate: old agent-device → live presets unavailable', presetGates({ ...base, agentDevice: '0.21.28' }), all('needs agent-device >= 0.21.29 (found 0.21.28)'));
+    check('gate: missing agent-device wins over jsc', presetGates({ ...base, agentDevice: null, engine: 'jsc' })['memory-leaks'], 'needs agent-device >= 0.21.29 (found none)');
+    check('gate: jsc → live presets unavailable', presetGates({ ...base, engine: 'jsc' }), all('needs Hermes (JSC detected)'));
+    check('gate: rn 0.73 → memory-leaks still runs', presetGates({ ...base, rnVersion: '0.73' }), { ...all('needs RN >= 0.74 (found 0.73)'), 'memory-leaks': null });
+    check('gate: rn 0.100 → available', presetGates({ ...base, rnVersion: '0.100' }), all(null));
+    check('gate: rn unknown → available', presetGates({ ...base, rnVersion: null }), all(null));
+  }
+
+  // agentDeviceGate — every live preset
+  {
+    check('agent-device 0.21.29 → ok', agentDeviceGate('0.21.29'), null);
+    check('agent-device 0.21.28 → blocked', agentDeviceGate('0.21.28'), 'needs agent-device >= 0.21.29 (found 0.21.28)');
+    check('agent-device 0.21.4 → blocked (numeric compare)', agentDeviceGate('0.21.4') !== null, true);
+    check('agent-device 0.21.100 → ok', agentDeviceGate('0.21.100'), null);
+    check('agent-device 1.0.0 → ok', agentDeviceGate('1.0.0'), null);
+    check('agent-device 0.21.36-canary.1 → ok', agentDeviceGate('0.21.36-canary.1'), null);
+    check('agent-device 0.21.29-rc.0 → blocked (prerelease of min)', agentDeviceGate('0.21.29-rc.0') !== null, true);
+    check('agent-device missing → blocked', agentDeviceGate(null), 'needs agent-device >= 0.21.29 (found none)');
   }
 
   // parseMetroTargets
@@ -579,16 +630,6 @@ function selfTest() {
     check('reachable', r.reachable, true);
     const onlyGhost = JSON.stringify([{ id: '-1' }]);
     check('only ghost → liveTargets 0', parseMetroTargets(onlyGhost).liveTargets, 0);
-  }
-
-  // parseDevtoolsStatus
-  {
-    check('null → not running', parseDevtoolsStatus(null).running, false);
-    check('null → connected 0', parseDevtoolsStatus(null).connected, 0);
-    const r = parseDevtoolsStatus('Apps: 2 connected');
-    check('running', r.running, true);
-    check('connected count', r.connected, 2);
-    check('1 connected', parseDevtoolsStatus('Apps: 1 connected').connected, 1);
   }
 
   // parseSimctl
@@ -688,11 +729,24 @@ async function main() {
 
   // Toolchain — install whatever is missing so a new user has zero homework.
   // First install lives here; hooks/update-clis.sh only bumps already-installed CLIs to @latest.
-  for (const cli of ['agent-device', 'agent-react-devtools']) {
-    const present = has(cli) || (autoInstall && run('npm', ['i', '-g', cli]) && has(cli));
-    console.log(`  ${present ? ok(true) : warn} ${cli}${present ? '' : ` — ${autoInstall ? 'auto-install failed' : 'missing'}; run: npm i -g ${cli} (or use npx)`}`);
+  const cli = 'agent-device';
+  const readVersion = () => {
+    try { return execFileSync(cli, ['--version'], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 }).toString().match(/\d+\.\d+\.\d+\S*/)?.[0] ?? null; } catch { return null; }
+  };
+  let agentDevice = readVersion();
+  let updaterBusy = false;
+  // Missing or older than the minimum → install/upgrade to @latest (never on CI runners).
+  // Re-read under the lock: the SessionStart updater may have just upgraded it.
+  if (agentDeviceGate(agentDevice) && autoInstall) {
+    updaterBusy = !withCliLock(() => {
+      agentDevice = readVersion();
+      if (agentDeviceGate(agentDevice) && run('npm', ['i', '-g', `${cli}@latest`])) agentDevice = readVersion();
+    });
+    if (updaterBusy) agentDevice = readVersion();
   }
-  console.log(`  ${warn} metro-mcp — bundled via this plugin's .mcp.json (pinned dependency, run via node); needs a LIVE Metro session to return data`);
+  const agentDeviceBlocked = agentDeviceGate(agentDevice);
+  const installNote = updaterBusy ? 'background update still running, re-run Doctor in a minute; ' : autoInstall ? 'auto-install failed; ' : '';
+  console.log(`  ${ok(!agentDeviceBlocked)} ${cli}${agentDevice ? ` ${agentDevice}` : ''}${agentDeviceBlocked ? ` — ${installNote}live presets unavailable: ${agentDeviceBlocked}; run: npm i -g ${cli}@latest (bundle-size still runs)` : ''}`);
   const rnbp = ensureRnbp();
   console.log(`  ${rnbp.guides ? ok(true) : warn} ${RNBP_PLUGIN} (react-native-best-practices)${rnbp.note}`);
   if (rnbp.guides) console.log(`        guides: ${rnbp.guides}`);
@@ -756,37 +810,32 @@ async function main() {
   const rnStr = rnVersion ? ` (RN ${rnVersion})` : '';
   console.log(`  ${ok(true)} architecture: ${archStr}${rnStr}`);
 
-  const { engine, source: engineSource } = detectEngine({ pkg: parsedPkg, appJson: appJsonObj, appConfigText, gradleProps });
-  const engineLabel = engine === 'hermes' ? 'Hermes' : engine === 'jsc' ? 'JSC' : 'unknown';
-  const engineSrc = engineSource !== 'default' ? ` (via ${engineSource})` : '';
-  console.log(`  ${ok(engine === 'hermes')} engine: ${engineLabel}${engineSrc}`);
-  if (engine === 'jsc') {
-    console.log(`    ${warn} JSC engine: first-load and memory-leaks (CDP heap/CPU) require Hermes.`);
-    console.log(`         bundle-size, listing, and re-renders still work with JSC.`);
+  let podfileProps = {};
+  try { podfileProps = JSON.parse(fs.readFileSync(path.join(repo, 'ios', 'Podfile.properties.json'), 'utf8')); } catch {}
+
+  let podfileText = '';
+  try { podfileText = fs.readFileSync(path.join(repo, 'ios', 'Podfile'), 'utf8'); } catch {}
+
+  const PLATFORM_LABEL = { android: 'Android', ios: 'iOS' };
+  const engines = detectEngine({ appJson: appJsonObj, gradleProps, podfileProps, podfileText });
+  const engineLabel = ({ engine, source }) => `${engine === 'jsc' ? 'JSC' : 'Hermes'}${source !== 'default' ? ` (via ${source})` : ''}`;
+  const [androidEngine, iosEngine] = PLATFORMS.map(p => engineLabel(engines[p]));
+  const allHermes = PLATFORMS.every(p => engines[p].engine === 'hermes');
+  console.log(`  ${ok(allHermes)} engine: ${androidEngine === iosEngine ? androidEngine : `Android ${androidEngine} · iOS ${iosEngine}`}`);
+  const NATIVE_SOURCES = ['gradleProps', 'Podfile', 'podfileProps'];
+  if (appConfigText && PLATFORMS.some(p => !NATIVE_SOURCES.includes(engines[p].source))) {
+    console.log(`        app.config.* is not parsed for jsEngine (dynamic JS) — if it sets jsEngine, the engine above may be wrong`);
   }
 
-  // ── Entry-file inspection (detect harmful connect import if present) ───────
-  // RN auto-connects to agent-react-devtools on port 8097 — no app code change needed.
-  let connectPresent = false;
-  let connectFile = null;
-  let entryFile = null;
-  const candidates = ['index.js', 'index.ts', 'index.tsx', 'App.js', 'App.ts', 'App.tsx'];
-  try {
-    if (parsedPkg?.main && !parsedPkg.main.startsWith('node_modules') && !parsedPkg.main.includes('expo-router')) {
-      const mainPath = path.join(repo, parsedPkg.main);
-      if (fs.existsSync(mainPath) && !candidates.includes(parsedPkg.main)) candidates.unshift(parsedPkg.main);
-    }
-  } catch {}
-  for (const c of candidates) {
-    const fp = path.join(repo, c);
-    if (fs.existsSync(fp)) {
-      entryFile = c;
-      const content = fs.readFileSync(fp, 'utf8');
-      if (content.includes('agent-react-devtools/connect')) {
-        connectPresent = true;
-        connectFile = c;
-      }
-      break;
+  const gates = Object.fromEntries(PLATFORMS.map(p => [p, presetGates({ agentDevice, rnVersion, engine: engines[p].engine })]));
+  console.log('  presets (prerequisites: references/presets.md):');
+  for (const preset of Object.keys(gates.android)) {
+    const [androidReason, iosReason] = PLATFORMS.map(p => gates[p][preset]);
+    if (androidReason === iosReason) {
+      console.log(`    ${ok(!androidReason)} ${preset}${androidReason ? ` — unavailable: ${androidReason}` : ''}`);
+    } else {
+      const perPlatform = PLATFORMS.map(p => `${PLATFORM_LABEL[p]} ${gates[p][preset] ?? 'OK'}`).join(' · ');
+      console.log(`    ${warn} ${preset} — ${perPlatform}`);
     }
   }
 
@@ -821,55 +870,26 @@ async function main() {
     }
   }
   if (totalDevices > 1) {
-    console.log(`  ${warn} Multiple devices detected — metrognome targets the first booted/connected device`);
+    console.log(`  ${warn} Multiple devices detected — pick one where the preset is available and pass --platform + --udid/--serial to agent-device`);
   }
 
   // ── Live session probe ────────────────────────────────────────────────────
   const port = metroPort();
   const metro = probeMetro(port);
-  const devtools = probeDevtools();
   const { startCmd } = detectStartEnv();
 
   console.log(`\n  Live session:`);
   console.log(`  ${ok(metro.reachable)} Metro dev server on :${port}${metro.reachable ? ` (${metro.liveTargets} live Hermes target${metro.liveTargets !== 1 ? 's' : ''})` : ' — not reachable'}`);
-  for (const a of await heal()) {
-    console.log(`  ${a.verdict === 'stale' ? warn : ok(true)} metro-mcp: reaped ${a.verdict} daemon pid ${a.pid} (${a.cwd})${a.verdict === 'stale' ? ' — pinned to a gone device; run /mcp → reconnect metro-mcp' : ''}`);
-  }
-  if (ard) {
-    console.log(`  ${ok(devtools.running && devtools.connected > 0)} agent-react-devtools daemon — ${devtools.running ? `${devtools.connected} app${devtools.connected !== 1 ? 's' : ''} connected` : 'not running'}`);
-  }
   if (!metro.reachable) {
     console.log(`  ${warn} Metro is not running. Start it with: ${startCmd}`);
     console.log(`       or run: node doctor.mjs --launch-metro  to open it in a new terminal`);
-  } else if (metro.liveTargets === 0 || (devtools.running && devtools.connected === 0)) {
-    console.log(`  ${warn} Metro is up but app session is dead (0 connected / 0 live Hermes targets).`);
+  } else if (metro.liveTargets === 0) {
+    console.log(`  ${warn} Metro is up but app session is dead (0 live Hermes targets).`);
     console.log(`       Relaunch the app: agent-device open <bundleId> --relaunch`);
-    console.log(`       Then: agent-react-devtools wait --connected`);
-    console.log(`       reload_app does NOT revive a dead session — only relaunching the app works.`);
-  }
-
-  // ── Setup actions ─────────────────────────────────────────────────────────
-  const setupActions = [];
-  if (connectPresent) {
-    setupActions.push(
-      `REMOVE 'agent-react-devtools/connect' import from ${connectFile}: this is a web-only export that crashes RN New Arch. RN auto-connects on port 8097 — no app code change needed.`
-    );
-  }
-  if (newArch) {
-    setupActions.push(`SET metro-mcp newArchitecture:true in metro-mcp config (New Arch detected${rnVersion ? ` — RN ${rnVersion}` : ''})`);
+    console.log(`       A Metro reload does NOT revive a dead session — only relaunching the app works.`);
   }
 
   console.log('');
-  if (setupActions.length === 0) {
-    const state = connectFile
-      ? `connect import absent from entry file (correct for RN — auto-connects on 8097)`
-      : entryFile ? `entry file ${entryFile} looks clean` : 'no setup actions needed';
-    console.log(`  ${ok(true)} setup actions: none — ${state}`);
-  } else {
-    console.log(`  Setup actions (agent will handle these automatically):`);
-    for (const a of setupActions) console.log(`    • ${a}`);
-  }
-
   // ── .metrognome/ workspace ────────────────────────────────────────────────
   const mgExists = fs.existsSync(path.join(repo, '.metrognome'));
   if (mgExists) {
@@ -921,7 +941,7 @@ async function main() {
   console.log(`    iOS Simulator: NOT available (Apple constraint — Simulator renders on host Mac GPU).`);
   console.log(`    iOS real device: Instruments / XCTest hitch metrics.`);
   console.log(`    Android: Flashlight (bamlab/flashlight) via dumpsys gfxinfo — zero app instrumentation.`);
-  console.log(`    For 'listing' on Simulator, gate on re-renders or longtask ms instead of FPS.\n`);
+  console.log(`    For 'listing' on Simulator, gate on longtask totalMs instead of FPS.\n`);
 }
 
 main().catch((e) => { console.error(`\n  doctor failed: ${e.message}`); process.exit(1); });

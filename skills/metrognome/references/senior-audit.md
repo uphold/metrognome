@@ -112,7 +112,7 @@ Each finding in the report:
 **Expected cost:** <e.g. "re-renders Header + Sidebar + Footer on every keystroke (3 components,
   ~40ms/frame budget consumed)">
 **Gate preset:** `re-renders` — gate command:
-  `$MG stats --baseline "..." --candidate "..." --min-effect 20 --direction lower --unit ms`
+  `$MG stats --baseline "..." --candidate "..." --min-effect 5 --direction lower --unit ms` (floor per preset: `references/presets.md`)
   *(or "Advisory — not auto-provable: <reason>")*
 
 <2–3 sentence explanation of the architectural problem and why it costs the user.>

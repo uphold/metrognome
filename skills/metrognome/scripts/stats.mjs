@@ -39,7 +39,7 @@ export function pooledStdDev(a, b) {
 
 /**
  * Decide whether `candidate` is a real improvement over `baseline`.
- * direction: 'lower' (default) for TTI/jank/RAM/bytes/commits where smaller is
+ * direction: 'lower' (default) for TTI/jank/RAM/bytes/render time where smaller is
  * better; 'higher' for FPS where bigger is better.
  */
 export function gate({ baseline, candidate, minEffect = 0, k = 2, direction = 'lower' }) {
