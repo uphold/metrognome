@@ -94,6 +94,8 @@ Connects to Metro via Chrome DevTools Protocol — **no app code changes** for m
 
 **Stale pinned daemon:** the daemon pins the first target it attaches to and never re-pins, so after a simulator/device switch `get_connection_status` reports `cdpConnected:false` while Metro's `/json/list` shows the app. `scripts/metro_heal.mjs` (SessionStart + Doctor) reaps such daemons; then `/mcp` → reconnect metro-mcp. If metro-mcp stays down, use agent-device snapshot rects for geometry and record "token probe unavailable" in the summary.
 
+**Both platforms up:** with an iOS simulator and an Android device available at once, metro-mcp device tools (`take_screenshot`, `tap_element`, `swipe`, …) throw `Ambiguous available devices across iOS and Android` on `platform: "auto"`. Pass `platform: "ios" | "android"` explicitly, since 0.15.0 drops any other selector arg without a warning.
+
 **Expo / New Arch CDP gotchas** (verified: Expo SDK 55 / RN 0.83 / New Arch, June 2026):
 
 - **CDP channel works on New Arch.** Raw `Runtime.evaluate` succeeds against the correct target. metro-mcp's timeout on New Arch is a **target-selection bug**, not a stack incompatibility.
