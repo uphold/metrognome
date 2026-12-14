@@ -423,6 +423,22 @@ const DEFAULT_CONFIG = {
   budget: 6,                   // max iterations per run (0 = run until no fix clears gate)
 };
 
+const DEFAULT_SCREEN_MAP = path.join('.metrognome', 'screen-map.md');
+
+const isInside = (root, target) => {
+  const rel = path.relative(root, target);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+};
+
+function screenMapPath(root) {
+  try {
+    const { screenMap } = JSON.parse(fs.readFileSync(path.join(root, '.metrognome', 'config.json'), 'utf8'));
+    const configured = typeof screenMap === 'string' && screenMap && path.resolve(root, screenMap);
+    if (configured && isInside(root, configured)) return configured;
+  } catch {}
+  return path.join(root, DEFAULT_SCREEN_MAP);
+}
+
 const GITIGNORE_CONTENT = `# metrognome — generated run artifacts (not committed with the app)
 report.html
 run-state.json
@@ -451,8 +467,11 @@ function bootstrap() {
   const mem = path.join(dir, 'perf-memory.md');
   if (!fs.existsSync(mem)) fs.writeFileSync(mem, PERF_MEMORY_HEADER(path.basename(repo)));
 
-  const screenMap = path.join(dir, 'screen-map.md');
-  if (!fs.existsSync(screenMap)) fs.writeFileSync(screenMap, SCREEN_MAP_HEADER(path.basename(repo)));
+  const screenMap = screenMapPath(repo);
+  if (!fs.existsSync(screenMap)) {
+    fs.mkdirSync(path.dirname(screenMap), { recursive: true });
+    fs.writeFileSync(screenMap, SCREEN_MAP_HEADER(path.basename(repo)));
+  }
 
   const cfg = path.join(dir, 'config.json');
   if (!fs.existsSync(cfg)) fs.writeFileSync(cfg, JSON.stringify(DEFAULT_CONFIG, null, 2) + '\n');
@@ -476,6 +495,23 @@ function selfTest() {
     console.log(`  ${eq ? 'PASS' : 'FAIL'}  ${name}  (got ${JSON.stringify(got)}, want ${JSON.stringify(want)})`);
     eq ? pass++ : fail++;
   };
+
+  // screenMapPath — config.json override
+  {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mg-screen-map-'));
+    const cfgDir = path.join(tmp, '.metrognome');
+    fs.mkdirSync(cfgDir);
+    check('screenMapPath default (no config)', path.relative(tmp, screenMapPath(tmp)), DEFAULT_SCREEN_MAP);
+    fs.writeFileSync(path.join(cfgDir, 'config.json'), JSON.stringify({ runs: 5 }));
+    check('screenMapPath default (no key)', path.relative(tmp, screenMapPath(tmp)), DEFAULT_SCREEN_MAP);
+    fs.writeFileSync(path.join(cfgDir, 'config.json'), JSON.stringify({ screenMap: 'app/docs/screen-map.md' }));
+    check('screenMapPath from config', path.relative(tmp, screenMapPath(tmp)), path.join('app', 'docs', 'screen-map.md'));
+    fs.writeFileSync(path.join(cfgDir, 'config.json'), JSON.stringify({ screenMap: '../outside/screen-map.md' }));
+    check('screenMapPath outside repo → default', path.relative(tmp, screenMapPath(tmp)), DEFAULT_SCREEN_MAP);
+    fs.writeFileSync(path.join(cfgDir, 'config.json'), JSON.stringify({ screenMap: path.join(os.tmpdir(), 'abs-screen-map.md') }));
+    check('screenMapPath absolute outside repo → default', path.relative(tmp, screenMapPath(tmp)), DEFAULT_SCREEN_MAP);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 
   // metro_heal — stale daemon detection
   {
@@ -852,10 +888,11 @@ async function main() {
       console.log(`  ${ok(true)} .metrognome/audit/ created`);
     }
     // backfill screen-map.md + secrets.local.json for repos bootstrapped before these existed
-    const screenMap = path.join(repo, '.metrognome', 'screen-map.md');
+    const screenMap = screenMapPath(repo);
     if (!fs.existsSync(screenMap)) {
+      fs.mkdirSync(path.dirname(screenMap), { recursive: true });
       fs.writeFileSync(screenMap, SCREEN_MAP_HEADER(path.basename(repo)));
-      console.log(`  ${ok(true)} .metrognome/screen-map.md created`);
+      console.log(`  ${ok(true)} ${path.relative(repo, screenMap)} created`);
     }
     // gitignore before secrets.local.json — never briefly ungitignored on disk
     patchGitignore(path.join(repo, '.metrognome', '.gitignore'));
