@@ -61,10 +61,10 @@ Run this for an Autoresearch preset. A port of the web playbook's Measure→Diag
    - **Bootstrap:** ensure `.metrognome/` exists (auto-create; never prompt).
    - **Scoped-tracking init:** `preExistingDirty` = paths from `git status --porcelain` before any change. Never staged or reverted by metrognome.
    - **Consolidated run-start prompt** (see below) — one AskUserQuestion with three groups: setup items, commit mode, live report. Wait for response, then proceed.
-   - **Session bring-up (always, silently, before baseline):** verify git state via `parseGitState` (see *Git must be usable* — if not `usable`, print remediation and wait). Then: start Metro if needed; boot/attach simulator or device; **establish a live app session** (sub-protocol below); `agent-react-devtools start` + `wait --connected`; select the live Hermes target from `localhost:8081/json/list`; set `newArchitecture: true` if detected. Healthy session → **read `.metrognome/screen-map.md`, run its `Auth` steps (resolving secrets from `secrets.local.json`), then navigate to the preset's target screen via the matching Route** — before Baseline. On a missing/stale route, escalate per `references/navigation.md`. Escalate only when blocked (see *When to ask*). **`bundle-size` is build-time — skip Metro/session bring-up and navigation.**
+   - **Session bring-up (always, silently, before baseline):** verify git state via `parseGitState` (see *Git must be usable* — if not `usable`, print remediation and wait). Then: start Metro if needed; boot/attach simulator or device; **establish a live app session** (sub-protocol below); `agent-react-devtools start` + `wait --connected`; select the live Hermes target from `localhost:8081/json/list`; set `newArchitecture: true` if detected. Healthy session → **read the screen map (`screenMap` in `config.json`, default `.metrognome/screen-map.md`), run its `Auth` steps (resolving secrets from `secrets.local.json`), then navigate to the preset's target screen via the matching Route** — before Baseline. On a missing/stale route, escalate per `references/navigation.md`. Escalate only when blocked (see *When to ask*). **`bundle-size` is build-time — skip Metro/session bring-up and navigation.**
    - **Optional setup** (only when Doctor detected blockers): install missing CLIs or apply flagged setup actions (the Blockers group in the run-start prompt) — live-session bring-up is NOT conditional on the user's choice here.
    - **Setup commit** (if `commitMode != no-commit`): `git add <setup paths only — never preExistingDirty>` and commit as `chore(metrognome): setup workspace`. Record `baselineSha = git rev-parse HEAD` (after setup, so loop reverts never touch infra).
-   - **Load memory and config:** read `.metrognome/perf-memory.md` for known hotspots; if `.metrognome/playbook.md` exists, read it for measured fix priors (proven wins + dead ends); load `.metrognome/config.json` (`commitMode`, `liveReport`, `runs`, `k`, `budget`).
+   - **Load memory and config:** read `.metrognome/perf-memory.md` for known hotspots; if `.metrognome/playbook.md` exists, read it for measured fix priors (proven wins + dead ends); load `.metrognome/config.json` (`commitMode`, `liveReport`, `runs`, `k`, `budget`, `screenMap`).
 2. **Baseline.** Run the preset's measurement **N times** (default N=5; discard one warmup). Compute **mean ± stddev** with `scripts/stats.mjs`. Open a Ledger entry (`assets/ledger.template.md` → `.metrognome/ledger/<timestamp>-<preset>.md`).
 3. **Diagnose.** Read the preset's `react-native-best-practices` guide (`<guides>/<slug>.md`, path from Doctor). Identify the **single dominant bottleneck** — **never stack fixes**.
 4. **Propose + apply.** One atomic candidate fix from the preset's catalog.
@@ -171,7 +171,7 @@ Doctor detects what needs fixing; the agent **performs all setup automatically**
    > Then re-check (`agent-react-devtools wait --connected`).
 5. **Attach agent-device (always, once the session is OK — even when it was healthy from the start):** bundle id = `appId` of the live target in `localhost:${port}/json/list` (fallback: `screen-map.md` `bundleId`, then `agent-device apps`). Run `agent-device open <bundleId> --platform <ios|android>` — **no `--relaunch`** (idempotent foreground; keeps the current screen) and **never `--foreground`** (agent-device's own runner makes it ambiguous). If the output flags a React Native overlay, `agent-device react-native dismiss-overlay`. Interaction rules: `references/navigation.md` → *Interaction rules*.
 
-**Once the session is healthy:** authenticate and navigate to the target screen via `.metrognome/screen-map.md` before Baseline — see **Navigation Memory** below and `references/navigation.md`.
+**Once the session is healthy:** authenticate and navigate to the target screen via the screen map (`screenMap` in `config.json`, default `.metrognome/screen-map.md`) before Baseline — see **Navigation Memory** below and `references/navigation.md`.
 
 **Environment bring-up (agent does silently):**
 - Metro not running → `doctor.mjs --launch-metro` or start backgrounded (`npx expo start` / `npm start`).
@@ -219,7 +219,7 @@ Format and rules are in **`references/memory.md`**. The `UserPromptSubmit` hook 
 metrognome also keeps a per-repo **navigation brain** — how to launch, authenticate, and reach each
 screen — so it can get itself to the target screen instead of assuming it's already there.
 
-- **Read** `.metrognome/screen-map.md` at session bring-up (after the live app session is healthy,
+- **Read** the screen map (`screenMap` in `config.json`, default `.metrognome/screen-map.md`) at session bring-up (after the live app session is healthy,
   before Baseline): run `Auth`, resolving `$NAME` secrets from `.metrognome/secrets.local.json`
   (gitignored), then navigate to the preset's target via the matching Route.
 - **On a dead-end** (missing or stale Route): try autonomously first (snapshot, likely control, tap,

@@ -3,7 +3,8 @@
 metrognome accumulates a per-repo map of how to **launch, authenticate, and navigate** each app —
 turning "measure whatever screen is on-screen" into "get to screen X on my own."
 
-- **Lives in `.metrognome/screen-map.md`** in the target repo. Committed **with the app** — same
+- **Lives in `.metrognome/screen-map.md`** in the target repo, or at the repo-relative path in
+  `.metrognome/config.json` `screenMap` (for a map shared with other agents). Committed **with the app** — same
   as `perf-memory.md` — so the whole team inherits the routes.
 - **Secrets never live in `screen-map.md`.** Values are referenced by `$NAME` and resolved from
   `.metrognome/secrets.local.json` (gitignored, bootstrapped as `{}`).
@@ -64,7 +65,7 @@ time. Routes and Auth steps name screens; Screens hold the per-screen detail the
 After the live app session is confirmed healthy (Doctor's "Establish a live app session"), and
 before any measurement:
 
-1. Read `.metrognome/screen-map.md`. If `## Auth` is present and not yet completed this run, run
+1. Read the screen map (`screenMap` in `config.json`, default `.metrognome/screen-map.md`). If `## Auth` is present and not yet completed this run, run
    its `steps` in order, resolving each `$NAME` from `secrets.local.json` (see **Secret resolution**
    below). Confirm `lands` via snapshot. Not persisted across runs — Auth reruns on every fresh
    Doctor bring-up.
@@ -185,6 +186,6 @@ merges duplicate gaps.
 
 ## Bootstrap header
 
-Doctor stamps a new `.metrognome/screen-map.md` with the header + `## App` / `## Auth` / `## Conventions` /
+Doctor stamps a new screen map (at `screenMap` when set) with the header + `## App` / `## Auth` / `## Conventions` /
 `## Routes` / `## Screens` skeleton (placeholders to fill in) and `.metrognome/secrets.local.json` with `{}`. Both are created
 idempotently — re-running Doctor never clobbers an existing map or secrets file.

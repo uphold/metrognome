@@ -172,9 +172,9 @@ examples/            sample-rn-app fixture with seeded anti-patterns
 
 In the target RN repo, Doctor bootstraps:
 - `.metrognome/perf-memory.md` — cumulative performance brain (committed with the app)
-- `.metrognome/screen-map.md` — navigation brain: launch, auth, and route steps to each screen (committed with the app; secrets referenced by `$NAME`, never inlined)
+- `.metrognome/screen-map.md` (or `screenMap` in `config.json`) — navigation brain: launch, auth, and route steps to each screen (committed with the app; secrets referenced by `$NAME`, never inlined)
 - `.metrognome/secrets.local.json` — `$NAME` → value map for screen-map auth steps (gitignored)
-- `.metrognome/config.json` — run settings: commit mode, live report, N, k, budget
+- `.metrognome/config.json` — run settings: commit mode, live report, N, k, budget, screen map path
 - `.metrognome/ledger/` — verbose per-run experiment logs
 - `.metrognome/archive/` — compacted old memory
 - `.metrognome/.gitignore` — excludes generated artifacts (`report.html`, `run-state.json`, `secrets.local.json`)
