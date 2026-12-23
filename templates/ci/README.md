@@ -10,7 +10,7 @@ fixes → opens a PR showing exactly what changed and why.
 
 | | Device-free (`metrognome-autopilot.yml`) | Device (`metrognome-autopilot-device.yml`) |
 |---|---|---|
-| **Measures** | Bundle size (bytes) | Bundle size + FPS, re-renders, RAM, TTI |
+| **Measures** | Bundle size (bytes) | Bundle size + scroll jank, render time, JS heap, startup |
 | **Preset coverage** | `bundle-size` only | All 5 presets |
 | **Runner** | `ubuntu-latest` (any) | `ubuntu-latest` with KVM + Android emulator |
 | **Runtime** | ~15–20 min | ~35–45 min |
@@ -19,7 +19,7 @@ fixes → opens a PR showing exactly what changed and why.
 
 **Start with the device-free template.** `barrelImport` (the main bundle-size detector) is
 one of the most reliably actionable findings in RN codebases and needs no device. Upgrade to
-the device template when you want to measure scroll jank, re-renders, memory leaks, or TTI.
+the device template when you want to measure scroll jank, re-renders, memory leaks, or startup time.
 
 ---
 
@@ -138,7 +138,7 @@ Actions-created events from cascading. To fix:
 2. Ensure your repo's `package.json` has `react-native` as a dependency.
 3. The emulator runner requires KVM — `ubuntu-latest` on GitHub-hosted runners has KVM
    available since 2024. Self-hosted runners may need `sudo apt-get install qemu-kvm`.
-4. Metro is started on port 8081 and `agent-react-devtools` on port 8097.
+4. Metro is started on port 8081.
    If your app uses a different Metro port, add `--port` to the start command.
 5. Expect the first run to take longer (emulator cold boot ~5 min).
 

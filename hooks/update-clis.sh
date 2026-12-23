@@ -1,9 +1,11 @@
 #!/bin/sh
-# Keep the Callstack CLIs metrognome drives on @latest. At most once a day, detached,
+# Keep the Callstack CLI metrognome drives (agent-device) on @latest. At most once a day, detached,
 # never blocks or fails session start. Only touches CLIs already installed globally.
 STAMP="${CLAUDE_PLUGIN_ROOT}/.cli-update-stamp"
 
 if [ "$1" != --bg ]; then
+  # CI installs a pinned version (the job holds secrets); never float it to @latest.
+  [ -z "$CI" ] || exit 0
   # Done today, or failed within the hour (offline, EACCES on a system node) → back off.
   [ -n "$(find "$STAMP" -mtime -1 2>/dev/null)$(find "$STAMP.fail" -mmin -60 2>/dev/null)" ] && exit 0
   [ -w "${CLAUDE_PLUGIN_ROOT}" ] || exit 0
@@ -21,7 +23,7 @@ trap 'rmdir "$STAMP.lock"' EXIT
 
 # Stamp only once every check succeeds; a failure retries after an hour, not a day.
 fail() { touch "$STAMP.fail"; exit 1; }
-for pkg in agent-device agent-react-devtools; do
+for pkg in agent-device; do
   cur=$(npm ls -g --depth=0 "$pkg" 2>/dev/null | grep -o "$pkg@[^ ]*" | cut -d@ -f2)
   [ -n "$cur" ] || continue
   case $cur in *-*) continue ;; esac # ponytail: prerelease/canary installs are left alone; no semver compare

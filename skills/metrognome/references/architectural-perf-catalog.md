@@ -34,7 +34,7 @@ Each entry: **symptom · why it costs · how to spot by reasoning over code · C
 
 **Callstack guide.** `js-atomic-state` — atomic / colocated state patterns.
 
-**Gate preset.** `re-renders` — measure commit count before/after moving state down.
+**Gate preset.** `re-renders` — measure render time before/after moving state down (`profile stop`, `--unit ms`).
 
 ---
 

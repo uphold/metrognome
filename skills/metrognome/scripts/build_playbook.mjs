@@ -20,10 +20,11 @@ export function parseLedgerFile(content) {
   if (!headerMatch) return [];
   const preset = headerMatch[1].trim();
 
-  // direction + unit from the Metric line; both labels and values are case-tolerant
-  const metricMatch = content.match(/\*\*[Mm]etric:\*\*\s*.+?\((lower|higher)-is-better,\s*unit\s*([^\s)]+)/i);
-  const direction = metricMatch ? metricMatch[1] : 'lower';
-  const unit = metricMatch ? metricMatch[2].replace(')', '').trim() : '';
+  // metric label + direction + unit from the Metric line; both labels and values are case-tolerant
+  const metricMatch = content.match(/\*\*[Mm]etric:\*\*\s*(.+?)\s*\((lower|higher)-is-better,\s*unit\s*([^\s)]+)/i);
+  const metric = metricMatch ? metricMatch[1].trim().replace(/\s+/g, ' ').toLowerCase() : '';
+  const direction = metricMatch ? metricMatch[2] : 'lower';
+  const unit = metricMatch ? metricMatch[3].replace(')', '').trim() : '';
 
   // split on hypothesis headings (### H1 — …)
   const blocks = content.split(/(?=###\s+H\d+\s*[—–-])/);
@@ -48,7 +49,7 @@ export function parseLedgerFile(content) {
     const gateMatch = block.match(/\*\*[Gg]ate:\*\*\s*improvement\s*(-?[\d.]+)\s*vs\s*noise\s*band\s*([\d.]+)/i);
     const improvement = gateMatch ? parseFloat(gateMatch[1]) : null;
 
-    hypotheses.push({ preset, direction, unit, guide, hypothesis, decision, improvement });
+    hypotheses.push({ preset, metric, direction, unit, guide, hypothesis, decision, improvement });
   }
 
   return hypotheses;
@@ -60,10 +61,11 @@ export function parseLedgerFile(content) {
 export function aggregate(allHypotheses) {
   const map = new Map();
   for (const h of allHypotheses) {
-    const key = `${h.preset}::${h.guide || h.hypothesis}`;
+    const key = `${h.preset}::${h.metric}::${h.unit}::${h.guide || h.hypothesis}`;
     if (!map.has(key)) {
       map.set(key, {
         preset: h.preset,
+        metric: h.metric,
         guide: h.guide,
         hypothesis: h.hypothesis,
         direction: h.direction,
@@ -113,13 +115,13 @@ export function buildMarkdown(records, meta) {
   if (wins.length) {
     lines.push('## Proven wins');
     lines.push('');
-    lines.push('| Preset | Guide / Fix | Kept / Tried | Effects |');
-    lines.push('|---|---|---|---|');
+    lines.push('| Preset | Metric | Guide / Fix | Kept / Tried | Effects |');
+    lines.push('|---|---|---|---|---|');
     for (const r of wins) {
       const fix = r.hypothesis || r.guide || '(unknown)';
       const label = r.guide ? `${r.guide} (${fix})` : fix;
       const fx = formatEffects(r.effects, r.direction, r.unit);
-      lines.push(`| ${r.preset} | ${label} | ${r.kept}/${r.tried} | ${fx} |`);
+      lines.push(`| ${r.preset} | ${r.metric || '-'} | ${label} | ${r.kept}/${r.tried} | ${fx} |`);
     }
     lines.push('');
   }
@@ -127,12 +129,12 @@ export function buildMarkdown(records, meta) {
   if (dead.length) {
     lines.push('## Dead ends (did not clear gate — do not retry)');
     lines.push('');
-    lines.push('| Preset | Guide / Fix | Tried | Note |');
-    lines.push('|---|---|---|---|');
+    lines.push('| Preset | Metric | Guide / Fix | Tried | Note |');
+    lines.push('|---|---|---|---|---|');
     for (const r of dead) {
       const fix = r.hypothesis || r.guide || '(unknown)';
       const label = r.guide ? `${r.guide} (${fix})` : fix;
-      lines.push(`| ${r.preset} | ${label} | ${r.tried} | below noise band |`);
+      lines.push(`| ${r.preset} | ${r.metric || '-'} | ${label} | ${r.tried} | below noise band |`);
     }
     lines.push('');
   }
@@ -201,7 +203,7 @@ function selfTest() {
   const L1 = `# Experiment Ledger — listing on FeedScreen
 
 - **Run:** 2026-05-30T10:00:00Z
-- **Metric:** jank (lower-is-better, unit ms)
+- **Metric:** longtask totalMs (lower-is-better, unit ms)
 
 ## Baseline
 - runs: 1200,1180,1210,1190,1205
@@ -221,7 +223,7 @@ function selfTest() {
   const L2 = `# Experiment Ledger — listing on FeedScreen
 
 - **Run:** 2026-05-31T14:00:00Z
-- **Metric:** jank (lower-is-better, unit ms)
+- **Metric:** longtask totalMs (lower-is-better, unit ms)
 
 ## Baseline
 - runs: 984,990,982,978,986
@@ -241,7 +243,7 @@ function selfTest() {
   const L3 = `# Experiment Ledger — re-renders on ChatScreen
 
 - **Run:** 2026-06-01T09:00:00Z
-- **Metric:** re-renders (lower-is-better, unit commits)
+- **Metric:** render time (lower-is-better, unit ms)
 
 ## Baseline
 - runs: 24,25,24,26,25
@@ -261,7 +263,7 @@ function selfTest() {
   const L4 = `# Experiment Ledger — re-renders on FeedScreen
 
 - **Run:** 2026-06-02T09:00:00Z
-- **metric:** re-renders (lower-is-better, unit commits)
+- **metric:** render time (lower-is-better, unit ms)
 
 ## Baseline
 - runs: 30,29,31,30,28
@@ -275,6 +277,9 @@ function selfTest() {
 - **Decision:**   KEPT
 - **Commit / revert:** ghi9012
 `;
+
+  // L5: same guide as L4 but an older commit-count ledger — must not merge with the ms one
+  const L5 = L4.replace('unit ms)', 'unit commits)');
 
   // Parsing — tidy ledger
   const h1 = parseLedgerFile(L1);
@@ -301,6 +306,9 @@ function selfTest() {
   const all = [...h1, ...parseLedgerFile(L2), ...h3, ...h4];
   const records = aggregate(all);
   ok('3 distinct records', records.length, 3);
+  ok('same guide, different unit stays separate', aggregate([...h4, ...parseLedgerFile(L5)]).length, 2);
+  ok('same guide + unit, different metric stays separate', aggregate([...h4, ...parseLedgerFile(L4.replace('render time (lower', 'commits (lower'))]).length, 2);
+  ok('metric label whitespace is normalised', aggregate([...h4, ...parseLedgerFile(L4.replace('render time (lower', 'Render  time (lower'))]).length, 1);
 
   const fl = records.find(r => r.guide === 'js/optimizing-flatlist');
   ok('flatlist kept/tried 2/2', `${fl?.kept}/${fl?.tried}`, '2/2');
@@ -315,6 +323,8 @@ function selfTest() {
 
   // Markdown output
   const md = buildMarkdown(records, { date: '2026-06-06', totalHypotheses: 4, ledgerCount: 4 });
+  ok('records keep the metric label', memo?.metric, 'render time');
+  ok('md shows the metric column', md.includes('| render time |'), true);
   ok('md contains proven wins section', md.includes('## Proven wins'), true);
   ok('md contains dead ends section', md.includes('## Dead ends'), true);
   ok('md shows 2/2 tally', md.includes('2/2'), true);
